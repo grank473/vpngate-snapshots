@@ -1,0 +1,37 @@
+name: allip-verify
+
+# allip site: every residential node IP gets a multi-source purity score.
+# Cloudflare account cron quota is full, so this workflow drives the
+# Worker's token-protected batch endpoint. Each batch verifies up to
+# ~21 nodes; loop until coverage is full or 6 batches, then stop.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: allip-verify
+      cancel-in-progress: false
+    steps:
+      - name: Verify batches until coverage full
+        env:
+          VERIFY_TOKEN: ${{ secrets.ALLIP_VERIFY_TOKEN }}
+        run: |
+          set -uo pipefail
+          for i in 1 2 3 4 5 6; do
+            resp=$(curl -sS --max-time 120 -X POST \
+              -H "x-verify-token: $VERIFY_TOKEN" \
+              -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
+              https://allip.mfvpn46.de5.net/verify-batch) || resp=""
+            echo "batch $i: $resp"
+            remaining=$(echo "$resp" | sed -n 's/.*"remaining":\([0-9]*\).*/\1/p')
+            if [ "$remaining" = "0" ]; then echo "coverage full"; break; fi
+            sleep 20
+          done
