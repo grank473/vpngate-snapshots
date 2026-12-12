@@ -1,0 +1,60 @@
+name: vpngate-snapshot
+
+# VPNGate returns a different subset of its public server list depending on
+# the source IP. Fetching from three GitHub Actions runner pools
+# (Linux / Windows / macOS) and merging the snapshots in the gate Worker
+# yields a much larger union pool than any single vantage point.
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux
+          - os: windows-latest
+            label: windows
+          - os: macos-latest
+            label: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    concurrency:
+      group: snapshot-${{ matrix.label }}
+      cancel-in-progress: false
+    steps:
+      - name: Fetch VPNGate list and force-push orphan snapshot branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: ${{ matrix.label }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 5 --max-time 60 \
+            -A "Mozilla/5.0 (compatible; VPNGateSnapshot/1.0)" \
+            "https://www.vpngate.net/api/iphone/" -o raw.csv
+          count=$(awk -F, 'NF>=15 && $1 !~ /^[*#]/ {n++} END {print n+0}' raw.csv)
+          echo "data rows: $count"
+          if [ "$count" -le 50 ]; then
+            echo "too few rows, abort (keep previous snapshot)"
+            exit 1
+          fi
+          epoch=$(date +%s)
+          { echo "# snapshot epoch=$epoch source=github-$LABEL rows=$count"; cat raw.csv; } > servers.csv
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git symbolic-ref HEAD "refs/heads/snap-$LABEL"
+          git add servers.csv
+          git commit -q -m "snapshot $epoch ($count rows)"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          git push -f origin "HEAD:snap-$LABEL"
+          echo "pushed snap-$LABEL epoch=$epoch rows=$count"
